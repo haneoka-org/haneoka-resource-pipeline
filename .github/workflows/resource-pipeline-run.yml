@@ -172,7 +172,10 @@ jobs:
           version="$(jq -r '.versionName // empty' "$probe")"
           if [[ -n "$COLLECTOR_CLIENT_VERSION_TOKEN" && "$version" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]; then
             payload="$(jq -cn --arg resource "$RESOURCE_SERVER" --arg version "$version" '{resource:$resource,version:$version}')"
-            if ! curl --fail --silent --show-error --max-time 10 --retry 2 --retry-max-time 25 +              --config <(printf 'header = "Authorization: Bearer %s"\n' "$COLLECTOR_CLIENT_VERSION_TOKEN") +              --header 'Content-Type: application/json' --data-binary "$payload" +              --output /dev/null https://collector.haneoka.org/client-version; then
+            if ! curl --fail --silent --show-error --max-time 10 --retry 2 --retry-max-time 25 \
+              --config <(printf 'header = "Authorization: Bearer %s"\n' "$COLLECTOR_CLIENT_VERSION_TOKEN") \
+              --header 'Content-Type: application/json' --data-binary "$payload" \
+              --output /dev/null https://collector.haneoka.org/client-version; then
               echo "::warning title=Collector version notification failed::$RESOURCE_SERVER $version"
             fi
           fi
