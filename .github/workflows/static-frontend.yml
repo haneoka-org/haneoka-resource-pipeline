@@ -141,8 +141,24 @@ jobs:
         id: embed-cache
         with:
           path: public/embed
-          key: embed-compat-v1-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: embed-compat-v1-${{ runner.os }}-
+          key: embed-compat-v2-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: embed-compat-v2-${{ runner.os }}-
+      - name: Restore published immutable embeds on a cold runner
+        if: steps.embed-cache.outputs.cache-matched-key == '' && vars.EMBED_COMPAT_SHA256 != ''
+        env:
+          EMBED_COMPAT_SHA256: ${{ vars.EMBED_COMPAT_SHA256 }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          [[ "$EMBED_COMPAT_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          archive="$RUNNER_TEMP/published-embeds.tar.zst"
+          aws --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --region auto s3api get-object \
+            --bucket hotdori-assets --key "private/haneoka-emergency/v1/embeds/$EMBED_COMPAT_SHA256.tar.zst" "$archive" > /dev/null
+          printf '%s  %s\n' "$EMBED_COMPAT_SHA256" "$archive" | sha256sum --check --status
+          mkdir -p public/embed
+          tar --zstd --no-same-owner --no-same-permissions -xf "$archive" -C public/embed
       - uses: actions/cache/restore@v6
         id: cubism-cache
         with:
