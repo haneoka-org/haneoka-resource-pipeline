@@ -43,9 +43,6 @@ on:
       verification_only:
         type: boolean
         default: false
-      verify_recovery:
-        type: boolean
-        default: false
       production_publish:
         type: boolean
         default: false
@@ -56,8 +53,6 @@ on:
         type: boolean
         default: true
     outputs:
-      frontend_artifact:
-        value: ${{ jobs.merge.outputs.artifact }}
       inputs_artifact:
         value: ${{ jobs.prepare.outputs.artifact }}
       merge_artifact:
@@ -458,7 +453,6 @@ jobs:
       page_groups: ${{ inputs.page_groups }}
       resource_servers: ${{ inputs.resource_servers }}
       preupload: ${{ inputs.production_publish && !inputs.publication_dry_run }}
-      verify_uploads: ${{ inputs.verify_recovery }}
 
   merge:
     name: Verify and merge complete frontend
@@ -482,7 +476,6 @@ jobs:
       STATIC_CATALOG_SOURCE: http
       HANEOKA_CUBISM_RUNTIME_POLICY: ${{ inputs.verification_only && 'optional' || 'required' }}
     outputs:
-      artifact: ${{ steps.archive.outputs.artifact }}
       published: ${{ steps.publish.outputs.published }}
     steps:
       - name: Check publication scope
@@ -554,54 +547,19 @@ jobs:
           ) > .output/pack-preupload.log 2>&1 &
       - name: Verify complete immutable asset documents
         run: node scripts/build/publish-static-documents.mjs
-      - name: Check complete immutable asset upload manifest
-        if: inputs.verify_recovery
-        run: node scripts/deploy/preupload-assets.mjs --publication .output/static-documents/publication.json --dry-run
       - name: Check resource pipeline
         run: python3 -m unittest discover -s scripts/garupa_master/tests -t .
       - name: Check Worker types
         run: pnpm typecheck:worker
       - name: Prepare verified Worker publication
-        if: ${{ !inputs.verification_only || inputs.verify_recovery }}
+        if: ${{ !inputs.verification_only }}
         run: node scripts/deploy/worker-publication.mjs prepare
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Seal complete frontend verification
-        if: ${{ !inputs.verification_only || inputs.verify_recovery }}
+        if: ${{ !inputs.verification_only }}
         run: node scripts/deploy/worker-publication.mjs verify
-      - name: Archive complete qualified publication
-        id: archive
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [[ "${{ inputs.verification_only }}" == "true" && "${{ inputs.verify_recovery }}" != "true" ]]; then
-            tar --use-compress-program="zstd -T2 -3" -cf .output/worker-publication.tar.zst .output/public/build.json .output/static-documents/publication.json .output/static-documents/references.json
-          else
-            node scripts/deploy/publication-archive.mjs create
-          fi
-          echo "artifact=worker-publication-${{ github.sha }}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.archive.outputs.artifact }}
-          path: .output/worker-publication.tar.zst
-          include-hidden-files: true
-          compression-level: 0
-          retention-days: 7
-          if-no-files-found: error
-      - name: Reconstruct the complete archive from immutable locale artifacts
-        if: inputs.verify_recovery
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p .output/recovery-original
-          for tree in deployment public static-documents; do
-            mv ".output/$tree" ".output/recovery-original/$tree"
-          done
-          node scripts/deploy/publication-archive.mjs restore
-          node scripts/deploy/worker-publication.mjs verify
-          cmp .output/deployment/manifest.json .output/recovery-original/deployment/manifest.json
-          rm -rf .output/recovery-original
       - name: Finish immutable content pack upload
         if: inputs.production_publish && !inputs.publication_dry_run
         run: |
@@ -631,6 +589,26 @@ jobs:
           if [[ "$PUBLICATION_DRY_RUN" == "true" ]]; then exit 0; fi
           node scripts/deploy/worker-publication.mjs publish "${args[@]}"
           echo "published=true" >> "$GITHUB_OUTPUT"
+      - name: Record the production dry-run result
+        if: inputs.production_publish && inputs.publication_dry_run
+        env:
+          SOURCE_SHA: ${{ inputs.source_ref }}
+          JP_RELEASE: ${{ inputs.jp_release }}
+          INTL_RELEASE: ${{ inputs.intl_release }}
+        run: |
+          jq -en --arg src "$SOURCE_SHA" --arg jp "$JP_RELEASE" --arg intl "$INTL_RELEASE" \
+            --slurpfile dry .output/deployment/dry-run-receipt.json --slurpfile build .output/public/build.json '
+            select($dry[0].sourceSha == $src and $build[0].id == $src[0:12]) |
+            {sourceSha: $src, jpRelease: $jp, intlRelease: $intl, publicationSha256: $build[0].publication}
+          ' > .output/deployment/verified-dry-run.json
+      - name: Save the verified dry-run result
+        if: inputs.production_publish && inputs.publication_dry_run
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-dry-run-${{ github.run_id }}
+          path: .output/deployment/verified-dry-run.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Record the source and releases running on production
         if: steps.publish.outputs.published == 'true'
         env:
