@@ -1,0 +1,56 @@
+# Based on haneoka-gakuen/haneoka@a9b4c2c5fc139772f80b78b05eba5dc56160cd67.
+name: Publish story offline manifests
+on:
+  workflow_call:
+    secrets:
+      SOURCE_READ_TOKEN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+    inputs:
+      source_ref:
+        type: string
+        required: true
+      server:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  publish:
+    strategy:
+      max-parallel: 2
+      matrix:
+        server: ${{ fromJSON(inputs.server == 'jp' && '["jp"]' || inputs.server == 'intl' && '["intl"]' || '["jp","intl"]') }}
+    if: inputs.server == 'all' || inputs.server == '' || inputs.server == 'jp' || inputs.server == 'intl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: resource-${{ matrix.server }}
+    concurrency:
+      group: story-offline-${{ matrix.server }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: haneoka-gakuen/haneoka
+          ref: ${{ inputs.source_ref }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install locked R2 dependencies
+        run: python -m pip install --require-hashes -r scripts/requirements-static-storage.txt
+      - name: Publish complete story dependency graph
+        if: inputs.server == matrix.server || inputs.server == 'all' || inputs.server == ''
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: python scripts/publish/story_offline.py --server '${{ matrix.server }}'
