@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       check_source:
-        description: Verify the GitHub App can check out the source repository and its pinned submodules
+        description: Verify the source credential can check out the repository and its pinned submodules
         type: boolean
         default: false
 
@@ -31,21 +31,21 @@ jobs:
     timeout-minutes: 15
     environment: source-read
     steps:
-      - name: Get read-only source token
-        id: source-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
-        with:
-          client-id: ${{ vars.SOURCE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
-          owner: haneoka-gakuen
-          permission-contents: read
+      - name: Check the source credential is configured
+        env:
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+        run: |
+          if [[ -z "$SOURCE_READ_TOKEN" ]]; then
+            echo "::error::Set SOURCE_READ_TOKEN in the source-read environment"
+            exit 1
+          fi
 
       - name: Check out the source and its pinned submodules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: haneoka-gakuen/haneoka
           ref: refs/heads/main
-          token: ${{ steps.source-token.outputs.token }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
           path: source
           submodules: recursive
           persist-credentials: false
