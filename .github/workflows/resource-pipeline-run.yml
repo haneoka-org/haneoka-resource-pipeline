@@ -406,7 +406,7 @@ jobs:
             fi
           fi
       - name: Refresh the server CDN secret in both repositories
-        if: steps.source_input.outputs.skip != 'true' && inputs.audience == 'production'
+        if: inputs.audience == 'production' && steps.source_input.outcome == 'success' && steps.source_input.outputs.deferred != 'true'
         continue-on-error: true
         shell: bash
         env:
