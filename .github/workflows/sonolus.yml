@@ -1,0 +1,199 @@
+name: Publish Sonolus resources
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonolus-production
+  cancel-in-progress: false
+
+jobs:
+  source:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: source-read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Pin the Haneoka source revision
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+        run: |
+          sha="$(gh api repos/haneoka-gakuen/haneoka/branches/main --jq '.commit.sha')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+
+  engine:
+    needs: source
+    name: Compile ${{ matrix.facet }} facet
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - facet: play
+            optimization: high
+          - facet: watch
+            optimization: high
+          - facet: preview
+            optimization: high
+          - facet: tutorial
+            optimization: high
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: haneoka-gakuen/haneoka
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Enable pnpm
+        # Must precede setup-node so its `cache: pnpm` can resolve the store path.
+        run: corepack enable
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            package.json
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            .gitmodules
+
+      - name: Check out locked external repositories
+        run: node scripts/external-repositories.mjs checkout
+
+      - name: Install engine dependencies
+        run: pnpm --dir .dependencies/sonolus-our-notes install --frozen-lockfile
+
+      - name: Identify facet inputs
+        id: facet-key
+        run: echo "key=$(node .dependencies/sonolus-our-notes/scripts/build-cache-key.ts '${{ matrix.facet }}' '${{ matrix.optimization }}')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore compiled ${{ matrix.facet }} facet
+        id: engine-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .dependencies/sonolus-our-notes/.build-matrix/${{ matrix.facet }}/dist
+          # Exact-key match only (no restore-keys): a stale output must never ship.
+          key: sonolus-facet-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.facet-key.outputs.key }}
+
+      - name: Compile ${{ matrix.facet }} facet
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: node .dependencies/sonolus-our-notes/scripts/build.ts ${{ matrix.facet }}
+        env:
+          SONOLUS_COMPILER_OPTIMIZATION_LEVEL: ${{ matrix.optimization }}
+          SONOLUS_COMPILER_WORKERS: 4
+
+      - name: Save compiled ${{ matrix.facet }} facet
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .dependencies/sonolus-our-notes/.build-matrix/${{ matrix.facet }}/dist
+          key: sonolus-facet-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.facet-key.outputs.key }}
+
+      - name: Upload ${{ matrix.facet }} facet artifact
+        # Always uploaded, even on a cache hit (re-uploaded from the restored
+        # path), so the fan-in job has every facet.
+        uses: actions/upload-artifact@v7
+        with:
+          name: engine-facet-${{ matrix.facet }}
+          path: .dependencies/sonolus-our-notes/.build-matrix/${{ matrix.facet }}/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  payload:
+    name: Assemble and publish the global payload
+    environment: resource-intl
+    needs: [source, engine]
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_EC2_METADATA_DISABLED: "true"
+      PYTHONPATH: scripts
+      R2_BUCKET: hotdori-assets
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: haneoka-gakuen/haneoka
+          ref: ${{ needs.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            package.json
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            .gitmodules
+
+      - name: Check out locked external repositories
+        run: node scripts/external-repositories.mjs checkout
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Sonolus converter dependencies
+        run: |
+          pnpm --filter @haneoka/cassiopeia build:web
+          pnpm --filter @haneoka/cassiopeia-plugin-our-notes build
+          pnpm --filter @haneoka/cassiopeia-plugin-sonolus build
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: scripts/requirements.txt
+
+      - name: Install the R2 client and pipeline dependencies
+        run: python -m pip install --disable-pip-version-check --require-hashes --requirement scripts/requirements.txt
+
+      - name: Typecheck engine tooling
+        # Runs once here (was bundled into the per-machine build before).
+        run: pnpm --dir .dependencies/sonolus-our-notes run typecheck:tools
+
+      - name: Download compiled facets
+        # Each artifact contributes byte-identical EngineConfiguration/EngineRom
+        # plus one Engine<Facet>Data.
+        uses: actions/download-artifact@v8
+        with:
+          pattern: engine-facet-*
+          path: .dependencies/sonolus-our-notes/dist
+          merge-multiple: true
+
+      - name: Stamp engine distribution with licenses
+        run: node .dependencies/sonolus-our-notes/scripts/copy-upstream-license.ts
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          command -v ffprobe
+          command -v ffmpeg
+
+      - name: Build the global Sonolus payload
+        run: pnpm sonolus:payload
+
+      - name: Publish the payload to R2
+        run: python scripts/publish/sonolus.py
