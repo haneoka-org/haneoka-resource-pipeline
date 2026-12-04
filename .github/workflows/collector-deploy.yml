@@ -1,0 +1,70 @@
+name: Collector deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: Haneoka source commit SHA (defaults to main)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collector-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: source-read
+    timeout-minutes: 20
+    steps:
+      - name: Pin the Haneoka source revision
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          sha="$SOURCE_REF"
+          if [[ -z "$sha" ]]; then
+            sha="$(gh api repos/haneoka-gakuen/haneoka/branches/main --jq '.commit.sha')"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf '**Haneoka source** `%s`\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: haneoka-gakuen/haneoka
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build the collector host
+        run: |
+          mkdir -p "$RUNNER_TEMP/collector/host"
+          cp -R server/ranking-collector-official/. "$RUNNER_TEMP/collector/"
+          cp server/collector-host/Dockerfile "$RUNNER_TEMP/collector/host/"
+          npx --yes esbuild@0.21.5 server/collector-host/src/main.ts --bundle --platform=node --format=esm --target=node24 \
+            --alias:@cloudflare/containers=./server/collector-host/src/containers.ts --outfile="$RUNNER_TEMP/collector/host/main.mjs"
+      - name: Deploy to the collector host
+        env:
+          KEY: ${{ secrets.COLLECTOR_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ secrets.COLLECTOR_KNOWN_HOSTS }}
+          HOST: ${{ secrets.COLLECTOR_HOST }}
+        run: |
+          [[ -n "$KEY" && -n "$KNOWN_HOSTS" && -n "$HOST" ]]
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/collector
+          chmod 600 ~/.ssh/collector
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          tar --exclude=__pycache__ -czf - -C "$RUNNER_TEMP/collector" . \
+            | ssh -i ~/.ssh/collector -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "root@$HOST" deploy
+      - name: Verify Arena history support
+        run: |
+          curl -fsS --retry 5 --retry-delay 5 --retry-all-errors https://collector.haneoka.org/health \
+            | jq -e '.ok == true and .arenaHistory == true'
