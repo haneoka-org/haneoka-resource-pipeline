@@ -1,0 +1,44 @@
+name: Refresh GBP stamps
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gbp-stamp-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.PRODUCTION_ENABLED == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: resource-intl
+    env:
+      RESOURCE_SERVER: intl
+      RESOURCE_PIPELINE_CONFIG: ${{ secrets.RESOURCE_PIPELINE_CONFIG }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_EC2_METADATA_DISABLED: "true"
+      PYTHONPATH: scripts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: haneoka-gakuen/haneoka
+          ref: main
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-resource-pipeline
+      - name: Install CPU stamp reconstruction
+        run: python -m pip install --disable-pip-version-check --requirement scripts/build/requirements-textless-stamps.txt
+      - name: Cache pinned stamp detector
+        uses: actions/cache@v6
+        with:
+          path: .cache/stamp-cv
+          key: stamp-detector-${{ runner.os }}-${{ hashFiles('scripts/build/textless-stamps-models.json') }}
+      - name: Refresh GBP filename catalogue and publish images
+        run: python scripts/publish/gbp_stamps.py --output "$RUNNER_TEMP/gbp-stamps"
