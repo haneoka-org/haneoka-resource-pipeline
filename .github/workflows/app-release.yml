@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: haneoka-app-release
+  group: haneoka-app-release-${{ inputs.source_tag }}-${{ inputs.platform }}
   cancel-in-progress: false
 
 env:
