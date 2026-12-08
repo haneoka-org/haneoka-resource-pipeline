@@ -16,6 +16,10 @@ on:
         description: Android version code above the latest published App release
         type: number
         required: true
+      previous_android_build:
+        description: Android version code from the latest published release manifest
+        type: number
+        required: true
 
 permissions:
   contents: read
@@ -31,48 +35,31 @@ jobs:
   version:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    environment: app-source
     outputs:
       version: ${{ steps.version.outputs.version }}
       android: ${{ steps.version.outputs.android }}
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: haneoka-gakuen/haneoka-app
-          ref: ${{ inputs.source_commit }}
           persist-credentials: false
+      - uses: ./.github/actions/app-release-source
+        with:
+          tag: ${{ inputs.source_tag }}
+          commit: ${{ inputs.source_commit }}
+        env:
+          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
       - id: version
         env:
           APP_TAG: ${{ inputs.source_tag }}
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
           ANDROID_BUILD: ${{ inputs.android_build }}
-          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_ANDROID_BUILD: ${{ inputs.previous_android_build }}
         run: |
           set -euo pipefail
-          [[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ && "$(git rev-parse HEAD)" == "$SOURCE_COMMIT" ]]
           version=$(jq -er '.version' src-tauri/tauri.conf.json)
-          build=$((20000 + GITHUB_RUN_NUMBER))
-          if [[ -n "$APP_TAG" ]]; then
-            [[ "$APP_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+.-][A-Za-z0-9.-]+)?$ ]]
-            if [[ "$GITHUB_REPOSITORY" != haneoka-gakuen/haneoka-app ]]; then
-              [[ "$APP_TAG" == "v$version" ]]
-              read -r tagged_commit _ < <(git ls-remote origin "refs/tags/$APP_TAG^{}" "refs/tags/$APP_TAG" | tail -1)
-              [[ "$tagged_commit" == "$SOURCE_COMMIT" ]]
-            fi
-            version=${APP_TAG#v}
-            if [[ "$ANDROID_BUILD" -gt 0 ]]; then
-              build=$ANDROID_BUILD
-            fi
-            previous=$(gh release view --repo haneoka-gakuen/haneoka-app --json tagName --jq .tagName)
-            if [[ "$previous" != "$APP_TAG" ]]; then
-              previous_build=$(gh release download "$previous" --repo haneoka-gakuen/haneoka-app --pattern release-version.json --output - | jq -er '.buildNumber | numbers')
-              if [[ "$ANDROID_BUILD" -gt 0 ]]; then
-                [[ "$build" -gt "$previous_build" ]]
-              elif [[ "$build" -le "$previous_build" ]]; then
-                build=$((previous_build + 1))
-              fi
-            fi
-          fi
-          printf 'version=%s\nandroid=%s\n' "$version" "$build" >> "$GITHUB_OUTPUT"
+          [[ "$APP_TAG" == "v$version" ]]
+          [[ "$ANDROID_BUILD" -gt "$PREVIOUS_ANDROID_BUILD" ]]
+          printf 'version=%s\nandroid=%s\n' "$version" "$ANDROID_BUILD" >> "$GITHUB_OUTPUT"
 
   desktop:
     needs: version
@@ -117,9 +104,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: haneoka-gakuen/haneoka-app
-          ref: ${{ inputs.source_commit }}
           persist-credentials: false
+      - uses: ./.github/actions/app-release-source
+        with:
+          tag: ${{ inputs.source_tag }}
+          commit: ${{ inputs.source_commit }}
+        env:
+          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target || '' }}
@@ -194,9 +185,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: haneoka-gakuen/haneoka-app
-          ref: ${{ inputs.source_commit }}
           persist-credentials: false
+      - uses: ./.github/actions/app-release-source
+        with:
+          tag: ${{ inputs.source_tag }}
+          commit: ${{ inputs.source_commit }}
+        env:
+          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -278,12 +273,17 @@ jobs:
   ios:
     needs: version
     runs-on: macos-latest
+    environment: app-source
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: haneoka-gakuen/haneoka-app
-          ref: ${{ inputs.source_commit }}
           persist-credentials: false
+      - uses: ./.github/actions/app-release-source
+        with:
+          tag: ${{ inputs.source_tag }}
+          commit: ${{ inputs.source_commit }}
+        env:
+          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios

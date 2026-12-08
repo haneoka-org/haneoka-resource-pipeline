@@ -1,0 +1,38 @@
+name: Verify and unpack the App release source
+description: Unpack a temporary encrypted archive of an exact App tag.
+inputs:
+  tag:
+    description: App release tag
+    required: true
+  commit:
+    description: App release commit SHA
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SOURCE_TAG: ${{ inputs.tag }}
+        SOURCE_COMMIT: ${{ inputs.commit }}
+      run: |
+        set -euo pipefail
+        [[ "$SOURCE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+.-][A-Za-z0-9.-]+)?$ ]]
+        [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+        [[ -n "$APP_ARCHIVE_PASSWORD" ]]
+        source=".github/release-sources/$SOURCE_TAG"
+        unpack_dir=$(mktemp -d)
+        trap 'rm -rf "$unpack_dir"' EXIT
+
+        openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
+          -pass env:APP_ARCHIVE_PASSWORD -in "$source.tar.gz.enc" -out "$unpack_dir/source.tar.gz"
+        python - "$source.sha256" "$unpack_dir/source.tar.gz" <<'PYTHON'
+        import hashlib, sys
+        from pathlib import Path
+
+        expected, archive = map(Path, sys.argv[1:])
+        with archive.open("rb") as source:
+            assert hashlib.file_digest(source, "sha256").hexdigest() == expected.read_text().strip()
+        PYTHON
+        gzip -dc "$unpack_dir/source.tar.gz" > "$unpack_dir/source.tar"
+        [[ "$(git get-tar-commit-id < "$unpack_dir/source.tar")" == "$SOURCE_COMMIT" ]]
+        tar -xf "$unpack_dir/source.tar"
