@@ -1,0 +1,34 @@
+name: Package App release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Existing release tag in haneoka-gakuen/haneoka-app
+        type: string
+        required: true
+      source_commit:
+        description: Full commit SHA referenced by the release tag
+        type: string
+        required: true
+      android_build:
+        description: Android version code above the latest published App release
+        type: number
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: haneoka-app-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    uses: haneoka-gakuen/haneoka-app/.github/workflows/build-app.yml@9763bcadc5901c1b2f85c67cf894f6f560f518ca
+    with:
+      source_tag: ${{ inputs.source_tag }}
+      source_commit: ${{ inputs.source_commit }}
+      android_build: ${{ inputs.android_build }}
+      signing_environment: app-release
