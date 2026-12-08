@@ -4,6 +4,11 @@ name: Package App release
 on:
   workflow_dispatch:
     inputs:
+      platform:
+        description: Package all platforms or rebuild one package
+        type: choice
+        default: all
+        options: [all, linux-x64, linux-arm64, windows-x64, macos-arm64, macos-x64, android, ios]
       source_tag:
         description: Existing release tag in haneoka-gakuen/haneoka-app
         type: string
@@ -39,6 +44,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       android: ${{ steps.version.outputs.android }}
+      desktop_targets: ${{ steps.version.outputs.desktop_targets }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,51 +60,22 @@ jobs:
           APP_TAG: ${{ inputs.source_tag }}
           ANDROID_BUILD: ${{ inputs.android_build }}
           PREVIOUS_ANDROID_BUILD: ${{ inputs.previous_android_build }}
+          PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
           version=$(jq -er '.version' src-tauri/tauri.conf.json)
           [[ "$APP_TAG" == "v$version" ]]
           [[ "$ANDROID_BUILD" -gt "$PREVIOUS_ANDROID_BUILD" ]]
-          printf 'version=%s\nandroid=%s\n' "$version" "$ANDROID_BUILD" >> "$GITHUB_OUTPUT"
+          targets=$(jq -c --arg platform "$PLATFORM" '[.[] | select($platform == "all" or .name == $platform)]' .github/app-release-targets.json)
+          printf 'version=%s\nandroid=%s\ndesktop_targets=%s\n' "$version" "$ANDROID_BUILD" "$targets" >> "$GITHUB_OUTPUT"
 
   desktop:
     needs: version
+    if: inputs.platform != 'android' && inputs.platform != 'ios'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux-x64
-            runner: ubuntu-22.04
-            platform: linux
-            adb: linux
-            arch: x64
-            updater: linux-x86_64
-          - name: linux-arm64
-            runner: ubuntu-24.04-arm
-            platform: linux
-            adb: linux
-            arch: arm64
-            updater: linux-aarch64
-          - name: windows-x64
-            runner: windows-latest
-            platform: windows
-            adb: windows
-            arch: x64
-            updater: windows-x86_64
-          - name: macos-arm64
-            runner: macos-latest
-            platform: macos
-            adb: darwin
-            arch: arm64
-            target: aarch64-apple-darwin
-            updater: darwin-aarch64
-          - name: macos-x64
-            runner: macos-latest
-            platform: macos
-            adb: darwin
-            arch: x64
-            target: x86_64-apple-darwin
-            updater: darwin-x86_64
+        include: ${{ fromJSON(needs.version.outputs.desktop_targets) }}
     runs-on: ${{ matrix.runner }}
     environment: app-release
     steps:
@@ -180,6 +157,7 @@ jobs:
 
   android:
     needs: version
+    if: inputs.platform == 'all' || inputs.platform == 'android'
     runs-on: ubuntu-latest
     environment: app-release
     steps:
@@ -272,6 +250,7 @@ jobs:
 
   ios:
     needs: version
+    if: inputs.platform == 'all' || inputs.platform == 'ios'
     runs-on: macos-latest
     environment: app-source
     steps:
@@ -338,6 +317,7 @@ jobs:
           path: dist/*
 
   assemble:
+    if: inputs.platform == 'all'
     needs: [version, desktop, android, ios]
     runs-on: ubuntu-latest
     steps:

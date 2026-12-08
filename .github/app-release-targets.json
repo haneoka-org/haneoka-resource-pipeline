@@ -1,0 +1,44 @@
+[
+  {
+    "name": "linux-x64",
+    "runner": "ubuntu-22.04",
+    "platform": "linux",
+    "adb": "linux",
+    "arch": "x64",
+    "updater": "linux-x86_64"
+  },
+  {
+    "name": "linux-arm64",
+    "runner": "ubuntu-24.04-arm",
+    "platform": "linux",
+    "adb": "linux",
+    "arch": "arm64",
+    "updater": "linux-aarch64"
+  },
+  {
+    "name": "windows-x64",
+    "runner": "windows-latest",
+    "platform": "windows",
+    "adb": "windows",
+    "arch": "x64",
+    "updater": "windows-x86_64"
+  },
+  {
+    "name": "macos-arm64",
+    "runner": "macos-latest",
+    "platform": "macos",
+    "adb": "darwin",
+    "arch": "arm64",
+    "target": "aarch64-apple-darwin",
+    "updater": "darwin-aarch64"
+  },
+  {
+    "name": "macos-x64",
+    "runner": "macos-latest",
+    "platform": "macos",
+    "adb": "darwin",
+    "arch": "x64",
+    "target": "x86_64-apple-darwin",
+    "updater": "darwin-x86_64"
+  }
+]

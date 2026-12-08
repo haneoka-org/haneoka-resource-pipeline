@@ -30,8 +30,7 @@ runs:
         from pathlib import Path
 
         expected, archive = map(Path, sys.argv[1:])
-        with archive.open("rb") as source:
-            assert hashlib.file_digest(source, "sha256").hexdigest() == expected.read_text().strip()
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected.read_text().strip()
         PYTHON
         gzip -dc "$unpack_dir/source.tar.gz" > "$unpack_dir/source.tar"
         [[ "$(git get-tar-commit-id < "$unpack_dir/source.tar")" == "$SOURCE_COMMIT" ]]
