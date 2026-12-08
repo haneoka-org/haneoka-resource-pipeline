@@ -26,7 +26,7 @@ concurrency:
 jobs:
   package:
     if: github.ref == 'refs/heads/main'
-    uses: haneoka-gakuen/haneoka-app/.github/workflows/build-app.yml@9763bcadc5901c1b2f85c67cf894f6f560f518ca
+    uses: ./.github/workflows/build-app.yml
     with:
       source_tag: ${{ inputs.source_tag }}
       source_commit: ${{ inputs.source_commit }}
