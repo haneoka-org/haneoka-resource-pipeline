@@ -14,7 +14,6 @@ runs:
       env:
         SOURCE_TAG: ${{ inputs.tag }}
         SOURCE_COMMIT: ${{ inputs.commit }}
-        SOURCE_READ_TOKEN: ${{ env.SOURCE_READ_TOKEN }}
       run: |
         set -euo pipefail
         [[ "$SOURCE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+.-][A-Za-z0-9.-]+)?$ ]]
