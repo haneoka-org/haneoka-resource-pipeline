@@ -61,6 +61,8 @@ on:
         description: Whether this invocation promoted a new current release.
         value: ${{ jobs.release.outputs.release_promoted }}
     secrets:
+      CONTENT_BUILD_TOKEN:
+        required: false
       SOURCE_READ_TOKEN:
         required: true
       RESOURCE_PIPELINE_CONFIG:
@@ -774,6 +776,7 @@ jobs:
       name: ${{ inputs.github_environment }}
     permissions:
       contents: read
+      actions: read
     outputs:
       release_promoted: ${{ steps.publish_release.outputs.release_promoted }}
     env:
@@ -812,16 +815,6 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Check out locked external repositories
         run: node scripts/external-repositories.mjs checkout
-      - name: Cache the locked WASM binding tools
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/bin/wasm-bindgen*
-            ~/.cargo/.crates.toml
-            ~/.cargo/.crates2.json
-          key: wasm-bindgen-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.dependencies/vega/Cargo.lock') }}
-      - name: Set up the locked Vega Rust and WASM toolchain
-        uses: ./.dependencies/vega/.github/actions/setup-wasm
       - name: Install workspace dependencies
         # build-api bundles the Sonolus chart converter
         # (packages/sonolus/src/convert/index.ts) through esbuild at build
@@ -829,60 +822,8 @@ jobs:
         # (esbuild + the converter), the same way sonolus.yml sets it up.
         run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-resource-pipeline
-      - name: Provision licensed Cubism runtime
-        continue-on-error: true
-        uses: ./.github/actions/setup-cubism-runtime
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends ffmpeg
-      - name: Restore KTX-Software
-        id: ktx-cache
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/haneoka-tools/ktx/4.4.2
-          key: ktx-4.4.2-${{ runner.os }}-${{ runner.arch }}
-      - name: Download verified KTX-Software
-        if: steps.ktx-cache.outputs.cache-hit != 'true'
-        run: |
-          archive="$RUNNER_TEMP/ktx.tar.bz2"
-          curl --fail --location --retry 5 --max-time 180 --output "$archive" \
-            https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-x86_64.tar.bz2
-          echo "a8781bad05f9624edbf910b7f258cd0a4ba7d3e63b49ecc0a0ab440bf6a0a245  $archive" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/haneoka-tools/ktx/4.4.2"
-          tar -xjf "$archive" --strip-components=1 --directory "$RUNNER_TEMP/haneoka-tools/ktx/4.4.2"
-          rm -f "$archive"
-      - name: Enable native texture packaging
-        run: |
-          executable="$RUNNER_TEMP/haneoka-tools/ktx/4.4.2/bin/ktx"
-          "$executable" --version
-          echo "KTX_EXECUTABLE=$executable" >> "$GITHUB_ENV"
-      - name: Restore pinned vgmstream
-        id: vgmstream-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli
-          key: vgmstream-r2117-${{ runner.os }}-${{ runner.arch }}
-      - name: Download pinned vgmstream
-        if: steps.vgmstream-cache.outputs.cache-hit != 'true'
-        run: |
-          curl --fail --location --retry 5 --output "$RUNNER_TEMP/vgmstream.zip" \
-            https://github.com/vgmstream/vgmstream/releases/download/r2117/vgmstream-linux.zip
-          mkdir -p "${{ runner.temp }}/haneoka-tools/vgmstream/r2117"
-          unzip -p "$RUNNER_TEMP/vgmstream.zip" vgmstream-cli \
-            > "${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli"
-          chmod 755 "${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli"
-      - name: Save pinned vgmstream
-        if: steps.vgmstream-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli
-          key: vgmstream-r2117-${{ runner.os }}-${{ runner.arch }}
-      - name: Install pinned vgmstream
-        run: >-
-          sudo install "${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli"
-          /usr/local/bin/vgmstream-cli
       - name: Finish SDK space reclamation before restoring large stages
+        if: needs.prepare.outputs.delta != 'true'
         run: |
           cleanup_pid="$(cat "$RUNNER_TEMP/sdk-cleanup.pid")"
           while kill -0 "$cleanup_pid" 2>/dev/null && [[ ! -f "$RUNNER_TEMP/sdk-cleanup.status" ]]; do
@@ -989,6 +930,175 @@ jobs:
           fi
           printf '%s\n' "${archives[@]}" | xargs -P "$(nproc)" -I '{}' \
             sh -c 'tar --extract --gzip --file "$1" --directory "$2" && rm -f "$1"' _ '{}' "$build_root"
+      - name: Merge Unity shards
+        run: |
+          SOURCE_ID="${{ needs.prepare.outputs.source_id }}"
+          BUILD_ID="${{ needs.prepare.outputs.build_id }}"
+          SHARDS="${{ needs.prepare.outputs.shard_count }}"
+          extra=()
+          if [[ "${{ needs.prepare.outputs.delta }}" == "true" ]]; then
+            extra+=(--delta-plan "$RUNNER_TEMP/unity-delta-plan.json")
+            if [[ -f "$RUNNER_TEMP/unity-bundle-reports.tar.gz" ]]; then
+              extra+=(--report-pack "$RUNNER_TEMP/unity-bundle-reports.tar.gz")
+            fi
+          fi
+          python scripts/pipeline.py --server "$RESOURCE_SERVER" merge-unity --source "$SOURCE_ID" --build "$BUILD_ID" --shard-count "$SHARDS" "${extra[@]}"
+      - name: Publish calculation inputs alongside runtime processing
+        if: inputs.audience == 'production' && (inputs.server == 'jp' || inputs.server == 'intl')
+        run: |
+          extra=()
+          if [[ "${{ needs.prepare.outputs.delta }}" == true ]]; then
+            extra+=(--delta-plan "$RUNNER_TEMP/unity-delta-plan.json")
+          fi
+          (
+            set +e
+            python scripts/pipeline.py --server "$RESOURCE_SERVER" publish-gameplay \
+              --source "${{ needs.prepare.outputs.source_id }}" --build "${{ needs.prepare.outputs.build_id }}" "${extra[@]}"
+            echo "$?" > "$RUNNER_TEMP/gameplay.status"
+            python scripts/pipeline.py --server "$RESOURCE_SERVER" preupload-unity \
+              --source "${{ needs.prepare.outputs.source_id }}" --build "${{ needs.prepare.outputs.build_id }}" \
+              --receipt "$RUNNER_TEMP/unity-transfer.json" >"$RUNNER_TEMP/unity-transfer.log" 2>&1
+          ) > "$RUNNER_TEMP/gameplay.log" 2>&1 < /dev/null &
+      - name: Cache the locked WASM binding tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/wasm-bindgen*
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: wasm-bindgen-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.dependencies/vega/Cargo.lock') }}
+      - name: Set up the locked Vega Rust and WASM toolchain
+        uses: ./.dependencies/vega/.github/actions/setup-wasm
+      - name: Resolve the shared frontend package recipe
+        if: inputs.audience == 'production'
+        id: priority_recipe
+        continue-on-error: true
+        run: |
+          key="$(node scripts/build/package-build-cache.mjs key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "engine=$(node scripts/build/package-build-cache.mjs key team-engine)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        if: steps.priority_recipe.outputs.engine != ''
+        continue-on-error: true
+        with:
+          path: |
+            .output/compiled-packages/team-engine.json
+            src/lib/team-builder/engine/generated/team-engine.wasm
+          key: compiled-team-engine-v1-${{ runner.os }}-${{ steps.priority_recipe.outputs.engine }}
+      - uses: actions/cache/restore@v6
+        if: steps.priority_recipe.outputs.key != ''
+        continue-on-error: true
+        with:
+          path: |
+            .output/compiled-packages/manifest.json
+            packages/*/dist
+            packages/*/src/generated
+            .dependencies/*/dist
+            .dependencies/*/src/generated
+            .dependencies/*/packages/*/dist
+            .dependencies/*/packages/*/src/generated
+          key: compiled-frontend-v1-${{ runner.os }}-${{ steps.priority_recipe.outputs.key }}
+      - uses: ./.github/actions/priority-packages
+        if: steps.priority_recipe.outputs.key != ''
+        continue-on-error: true
+        with:
+          operation: restore
+      - name: Render new canonical pages as soon as gameplay is ready
+        env:
+          STATIC_CATALOG_TOKEN: ${{ secrets.CONTENT_BUILD_TOKEN }}
+        if: inputs.audience == 'production'
+        continue-on-error: true
+        run: |
+          (
+            set +e
+            while [[ ! -f "$RUNNER_TEMP/gameplay.status" ]]; do sleep 2; done
+            if [[ -f ".output/gameplay/$RESOURCE_SERVER.json" ]]; then
+              (
+                set -e
+                if ! node scripts/build/package-build-cache.mjs verify; then
+                  CARGO_BUILD_JOBS=1 nice -n 5 pnpm build:packages
+                  node scripts/build/package-build-cache.mjs record
+                fi
+                if ! node scripts/build/package-build-cache.mjs verify team-engine; then
+                  CARGO_BUILD_JOBS=1 nice -n 5 node scripts/build/team-builder-engine.mjs
+                  node scripts/build/package-build-cache.mjs record team-engine
+                fi
+                python scripts/publish/priority_pages.py
+              )
+              echo "$?" > "$RUNNER_TEMP/priority.status"
+            fi
+          ) > "$RUNNER_TEMP/priority.log" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/priority.pid"
+      - name: Provision licensed Cubism runtime
+        continue-on-error: true
+        uses: ./.github/actions/setup-cubism-runtime
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+      - name: Restore KTX-Software
+        id: ktx-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/haneoka-tools/ktx/4.4.2
+          key: ktx-4.4.2-${{ runner.os }}-${{ runner.arch }}
+      - name: Download verified KTX-Software
+        if: steps.ktx-cache.outputs.cache-hit != 'true'
+        run: |
+          archive="$RUNNER_TEMP/ktx.tar.bz2"
+          curl --fail --location --retry 5 --max-time 180 --output "$archive" \
+            https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-x86_64.tar.bz2
+          echo "a8781bad05f9624edbf910b7f258cd0a4ba7d3e63b49ecc0a0ab440bf6a0a245  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/haneoka-tools/ktx/4.4.2"
+          tar -xjf "$archive" --strip-components=1 --directory "$RUNNER_TEMP/haneoka-tools/ktx/4.4.2"
+          rm -f "$archive"
+      - name: Enable native texture packaging
+        run: |
+          executable="$RUNNER_TEMP/haneoka-tools/ktx/4.4.2/bin/ktx"
+          "$executable" --version
+          echo "KTX_EXECUTABLE=$executable" >> "$GITHUB_ENV"
+      - name: Restore pinned vgmstream
+        id: vgmstream-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli
+          key: vgmstream-r2117-${{ runner.os }}-${{ runner.arch }}
+      - name: Download pinned vgmstream
+        if: steps.vgmstream-cache.outputs.cache-hit != 'true'
+        run: |
+          curl --fail --location --retry 5 --output "$RUNNER_TEMP/vgmstream.zip" \
+            https://github.com/vgmstream/vgmstream/releases/download/r2117/vgmstream-linux.zip
+          mkdir -p "${{ runner.temp }}/haneoka-tools/vgmstream/r2117"
+          unzip -p "$RUNNER_TEMP/vgmstream.zip" vgmstream-cli \
+            > "${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli"
+          chmod 755 "${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli"
+      - name: Save pinned vgmstream
+        if: steps.vgmstream-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli
+          key: vgmstream-r2117-${{ runner.os }}-${{ runner.arch }}
+      - name: Install pinned vgmstream
+        run: >-
+          sudo install "${{ runner.temp }}/haneoka-tools/vgmstream/r2117/vgmstream-cli"
+          /usr/local/bin/vgmstream-cli
+      - name: Finish SDK space reclamation before runtime processing
+        if: needs.prepare.outputs.delta == 'true'
+        run: |
+          cleanup_pid="$(cat "$RUNNER_TEMP/sdk-cleanup.pid")"
+          while kill -0 "$cleanup_pid" 2>/dev/null && [[ ! -f "$RUNNER_TEMP/sdk-cleanup.status" ]]; do
+            sleep 1
+          done
+          if [[ ! -f "$RUNNER_TEMP/sdk-cleanup.status" ]]; then
+            cat "$RUNNER_TEMP/sdk-cleanup.log"
+            exit 1
+          fi
+          status="$(cat "$RUNNER_TEMP/sdk-cleanup.status")"
+          if [[ "$status" != "0" ]]; then
+            cat "$RUNNER_TEMP/sdk-cleanup.log"
+            exit "$status"
+          fi
+          df -h .
       - name: Fetch original CRI payloads
         if: needs.prepare.outputs.delta != 'true'
         run: >-
@@ -1011,24 +1121,6 @@ jobs:
             --source "${{ needs.prepare.outputs.source_id }}" \
             --role cri-payload \
             --exclude-sha256-file "$RUNNER_TEMP/cri-reusable.json"
-      - name: Merge Unity shards
-        run: |
-          SOURCE_ID="${{ needs.prepare.outputs.source_id }}"
-          BUILD_ID="${{ needs.prepare.outputs.build_id }}"
-          SHARDS="${{ needs.prepare.outputs.shard_count }}"
-          extra=()
-          if [[ "${{ needs.prepare.outputs.delta }}" == "true" ]]; then
-            extra+=(--delta-plan "$RUNNER_TEMP/unity-delta-plan.json")
-            if [[ -f "$RUNNER_TEMP/unity-bundle-reports.tar.gz" ]]; then
-              extra+=(--report-pack "$RUNNER_TEMP/unity-bundle-reports.tar.gz")
-            fi
-          fi
-          python scripts/pipeline.py --server "$RESOURCE_SERVER" merge-unity --source "$SOURCE_ID" --build "$BUILD_ID" --shard-count "$SHARDS" "${extra[@]}"
-      - name: Overlap immutable Unity transfers with runtime processing
-        run: |
-          python scripts/pipeline.py --server "$RESOURCE_SERVER" preupload-unity \
-            --source "${{ needs.prepare.outputs.source_id }}" --build "${{ needs.prepare.outputs.build_id }}" \
-            --receipt "$RUNNER_TEMP/unity-transfer.json" >"$RUNNER_TEMP/unity-transfer.log" 2>&1 &
       - name: Fetch original Home Spot bundles
         if: needs.prepare.outputs.delta != 'true'
         run: >-
@@ -1146,6 +1238,20 @@ jobs:
               --source "$SOURCE_ID" --build "$BUILD_ID" --reuse-current "${extra[@]}" "${stamp_extra[@]}"
           fi
           python scripts/pipeline.py --server "$RESOURCE_SERVER" build-release --source "$SOURCE_ID" --build "$BUILD_ID" "${extra[@]}" > "$RUNNER_TEMP/release.json"
+      - name: Report early calculation availability
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/gameplay.log" ]]; then
+            cat "$RUNNER_TEMP/gameplay.log"
+            if [[ -f "$RUNNER_TEMP/gameplay.status" && "$(cat "$RUNNER_TEMP/gameplay.status")" != 0 ]]; then
+              echo "::warning::Early calculation projection failed. The complete release will supply the calculator."
+            fi
+          fi
+      - name: Prepare the pinned team calculator before switching current
+        continue-on-error: true
+        run: >-
+          python scripts/pipeline.py --server "$RESOURCE_SERVER" publish-team-data
+          --release "$(jq -er .releaseId "$RUNNER_TEMP/release.json")"
       - name: Cache verified card video derivations
         if: steps.card-video-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -1157,14 +1263,64 @@ jobs:
         run: |
           RELEASE_ID="$(jq -r .releaseId "$RUNNER_TEMP/release.json")"
           python scripts/pipeline.py --server "$RESOURCE_SERVER" publish-release \
-            --release "$RELEASE_ID" --concurrency 64 --preupload-receipt "$RUNNER_TEMP/unity-transfer.json" > "$RUNNER_TEMP/publication.json"
+            --release "$RELEASE_ID" --concurrency 64 --prepare-visibility --preupload-receipt "$RUNNER_TEMP/unity-transfer.json" > "$RUNNER_TEMP/publication.json"
           promoted="$(jq -er '.releasePromoted | if type == "boolean" then tostring else error("Invalid publication result") end' "$RUNNER_TEMP/publication.json")"
           echo "release_promoted=$promoted" >> "$GITHUB_OUTPUT"
+          if [[ "$promoted" == true ]]; then touch "$RUNNER_TEMP/full-promoted"; fi
       - name: Verify promoted release pointer
         if: steps.publish_release.outputs.release_promoted == 'true'
         run: >-
           python scripts/pipeline.py --server "$RESOURCE_SERVER" verify-remote
           --release "$(jq -r .releaseId "$RUNNER_TEMP/release.json")" --fast
+      - name: Complete new pages with the full release media
+        if: always() && !cancelled() && inputs.audience == 'production'
+        continue-on-error: true
+        env:
+          STATIC_CATALOG_TOKEN: ${{ secrets.CONTENT_BUILD_TOKEN }}
+          PROMOTED: ${{ steps.publish_release.outputs.release_promoted }}
+        run: |
+          if [[ ! -f "$RUNNER_TEMP/gameplay.log" ]]; then exit 0; fi
+          for attempt in $(seq 1 300); do
+            if [[ -f "$RUNNER_TEMP/gameplay.status" ]]; then break; fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/gameplay.log"
+          mode=()
+          if [[ "$PROMOTED" == true ]]; then
+            mode+=(--complete)
+          elif [[ ! -f ".output/gameplay/$RESOURCE_SERVER.json" ]]; then
+            exit 0
+          fi
+          if [[ -f "$RUNNER_TEMP/priority.pid" && -f ".output/gameplay/$RESOURCE_SERVER.json" ]]; then
+            for attempt in $(seq 1 300); do
+              if [[ -f "$RUNNER_TEMP/priority.status" ]]; then break; fi
+              sleep 2
+            done
+            cat "$RUNNER_TEMP/priority.log"
+            [[ -f "$RUNNER_TEMP/priority.status" ]] || exit 1
+            if [[ "$PROMOTED" != true && "$(cat "$RUNNER_TEMP/priority.status")" == 0 ]]; then exit 0; fi
+          fi
+          if ! node scripts/build/package-build-cache.mjs verify; then pnpm build:packages; fi
+          if ! node scripts/build/package-build-cache.mjs verify team-engine; then node scripts/build/team-builder-engine.mjs; fi
+          python scripts/publish/priority_pages.py "${mode[@]}"
+      - name: Record elapsed time from workflow start to each publication
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          start="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .run_started_at)"
+          epoch="$(date -d "$start" +%s)"
+          report() {
+            [[ -f "$2" ]] || return 0
+            elapsed=$(( $(stat -c %Y "$2") - epoch ))
+            printf '%s · %s · %dm %02ds\n\n' "$RESOURCE_SERVER" "$1" "$((elapsed/60))" "$((elapsed%60))" >> "$GITHUB_STEP_SUMMARY"
+          }
+          report "Calculator" ".output/gameplay/$RESOURCE_SERVER.json"
+          if [[ -f "$RUNNER_TEMP/priority.status" && "$(cat "$RUNNER_TEMP/priority.status")" == 0 ]]; then
+            report "New pages" "$RUNNER_TEMP/priority-published"
+          fi
+          report "Complete resources" "$RUNNER_TEMP/full-promoted"
       - name: Remove completed private stage archives
         continue-on-error: true
         run: |

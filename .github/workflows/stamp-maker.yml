@@ -53,6 +53,10 @@ jobs:
         with:
           path: .cache/stamp-cv
           key: stamp-detector-${{ runner.os }}-${{ hashFiles('scripts/build/textless-stamps-models.json') }}
+      - uses: actions/setup-node@v7
+        if: inputs.pending_only
+        with:
+          node-version: 24
       - name: Complete deferred images against the current release
         id: complete
         if: inputs.pending_only

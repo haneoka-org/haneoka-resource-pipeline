@@ -264,6 +264,15 @@ jobs:
             node scripts/build/team-builder-engine.mjs
             node scripts/build/package-build-cache.mjs record team-engine
           fi
+      - uses: ./.github/actions/priority-packages
+        if: inputs.production_publish && !inputs.publication_dry_run
+        continue-on-error: true
+        with:
+          operation: save
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - name: Resolve page snapshot rollout
         id: catalog-pages
         run: node --input-type=module -e 'import fs from "node:fs"; const rollout = JSON.parse(fs.readFileSync("config/catalog-page-rollout.json", "utf8")); fs.appendFileSync(process.env.GITHUB_OUTPUT, `enabled=${rollout.enabledKinds.length > 0}\n`);'
@@ -311,6 +320,13 @@ jobs:
           pnpm prepare:frontend
           pnpm build:embeds
           pnpm build:provider-static
+      - name: Serve priority page modules from Static Assets
+        env:
+          STATIC_BUILD_INPUT_MODE: ""
+          PRIORITY_ASSETS_ONLY: "1"
+        run: |
+          pnpm exec astro build --config scripts/priority/astro.config.mjs
+          cp -a .output/priority-client/release-static .generated-public/
       - name: Stage immutable Arena Master inputs
         if: ${{ !inputs.verification_only }}
         env:
