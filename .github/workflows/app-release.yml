@@ -54,7 +54,7 @@ jobs:
           tag: ${{ inputs.source_tag }}
           commit: ${{ inputs.source_commit }}
         env:
-          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
       - id: version
         env:
           APP_TAG: ${{ inputs.source_tag }}
@@ -87,7 +87,7 @@ jobs:
           tag: ${{ inputs.source_tag }}
           commit: ${{ inputs.source_commit }}
         env:
-          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target || '' }}
@@ -169,7 +169,7 @@ jobs:
           tag: ${{ inputs.source_tag }}
           commit: ${{ inputs.source_commit }}
         env:
-          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -262,7 +262,7 @@ jobs:
           tag: ${{ inputs.source_tag }}
           commit: ${{ inputs.source_commit }}
         env:
-          APP_ARCHIVE_PASSWORD: ${{ secrets.APP_ARCHIVE_PASSWORD }}
+          SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios

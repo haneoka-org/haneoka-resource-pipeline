@@ -1,5 +1,5 @@
-name: Verify and unpack the App release source
-description: Unpack a temporary encrypted archive of an exact App tag.
+name: Check out the App release source
+description: Unpack an exact App tag over the pipeline checkout.
 inputs:
   tag:
     description: App release tag
@@ -14,24 +14,16 @@ runs:
       env:
         SOURCE_TAG: ${{ inputs.tag }}
         SOURCE_COMMIT: ${{ inputs.commit }}
+        SOURCE_READ_TOKEN: ${{ env.SOURCE_READ_TOKEN }}
       run: |
         set -euo pipefail
         [[ "$SOURCE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+.-][A-Za-z0-9.-]+)?$ ]]
         [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-        [[ -n "$APP_ARCHIVE_PASSWORD" ]]
-        source=".github/release-sources/$SOURCE_TAG"
-        unpack_dir=$(mktemp -d)
-        trap 'rm -rf "$unpack_dir"' EXIT
-
-        openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-          -pass env:APP_ARCHIVE_PASSWORD -in "$source.tar.gz.enc" -out "$unpack_dir/source.tar.gz"
-        python - "$source.sha256" "$unpack_dir/source.tar.gz" <<'PYTHON'
-        import hashlib, sys
-        from pathlib import Path
-
-        expected, archive = map(Path, sys.argv[1:])
-        assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected.read_text().strip()
-        PYTHON
-        gzip -dc "$unpack_dir/source.tar.gz" > "$unpack_dir/source.tar"
-        [[ "$(git get-tar-commit-id < "$unpack_dir/source.tar")" == "$SOURCE_COMMIT" ]]
-        tar -xf "$unpack_dir/source.tar"
+        [[ -n "$SOURCE_READ_TOKEN" ]]
+        source="$RUNNER_TEMP/app-source"
+        rm -rf "$source"
+        git clone --depth 1 --branch "$SOURCE_TAG" \
+          "https://x-access-token:${SOURCE_READ_TOKEN}@github.com/haneoka-gakuen/haneoka-app.git" "$source"
+        [[ "$(git -C "$source" rev-parse HEAD)" == "$SOURCE_COMMIT" ]]
+        git -C "$source" archive "$SOURCE_COMMIT" | tar -x -C . --exclude='.github'
+        rm -rf "$source"
