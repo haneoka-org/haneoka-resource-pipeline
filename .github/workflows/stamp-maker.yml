@@ -1,18 +1,31 @@
-name: Refresh GBP stamps
+name: Refresh stamp derivatives
 on:
   schedule:
     - cron: "41 2 * * *"
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      promoted:
+        value: ${{ jobs.refresh.outputs.promoted }}
+    inputs:
+      pending_only:
+        type: boolean
+        default: false
+      source_ref:
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: gbp-stamp-refresh
+  group: ${{ inputs.pending_only && 'intl-stamp-completion' || 'gbp-stamp-refresh' }}
   cancel-in-progress: false
 
 jobs:
   refresh:
+    outputs:
+      promoted: ${{ steps.complete.outputs.promoted }}
     if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.PRODUCTION_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -29,7 +42,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: haneoka-gakuen/haneoka
-          ref: main
+          ref: ${{ inputs.source_ref || 'main' }}
           token: ${{ secrets.SOURCE_READ_TOKEN }}
           persist-credentials: false
       - uses: ./.github/actions/setup-resource-pipeline
@@ -40,5 +53,12 @@ jobs:
         with:
           path: .cache/stamp-cv
           key: stamp-detector-${{ runner.os }}-${{ hashFiles('scripts/build/textless-stamps-models.json') }}
+      - name: Complete deferred images against the current release
+        id: complete
+        if: inputs.pending_only
+        run: |
+          python scripts/publish/stamp_maker.py --server intl --pending-only --output "$RUNNER_TEMP/stamp-result"
+          jq -r '"promoted=\(.noOp == false)"' "$RUNNER_TEMP/stamp-result/stamp-publication.json" >> "$GITHUB_OUTPUT"
       - name: Refresh GBP filename catalogue and publish images
+        if: ${{ !inputs.pending_only }}
         run: python scripts/publish/gbp_stamps.py --output "$RUNNER_TEMP/gbp-stamps"

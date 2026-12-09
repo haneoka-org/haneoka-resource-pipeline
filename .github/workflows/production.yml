@@ -56,6 +56,9 @@ jobs:
   jp:
     needs: source
     if: github.event_name == 'schedule' || inputs.operation == 'pipeline'
+    permissions:
+      contents: read
+      actions: write
     uses: ./.github/workflows/resource-pipeline-run.yml
     with:
       github_environment: resource-jp
@@ -67,6 +70,9 @@ jobs:
   intl:
     needs: source
     if: github.event_name == 'schedule' || inputs.operation == 'pipeline'
+    permissions:
+      contents: read
+      actions: write
     uses: ./.github/workflows/resource-pipeline-run.yml
     with:
       github_environment: resource-intl
@@ -75,58 +81,75 @@ jobs:
       source_ref: ${{ needs.source.outputs.sha }}
     secrets: inherit
 
-  website_inputs:
-    needs: [source, jp, intl]
-    if: ${{ !cancelled() && needs.source.result == 'success' }}
-    runs-on: ubuntu-24.04
-    outputs:
-      jp: ${{ steps.compare.outputs.jp }}
-      intl: ${{ steps.compare.outputs.intl }}
-      changed: ${{ steps.compare.outputs.changed }}
-    steps:
-      - name: Compare the published releases and website source
-        id: compare
-        env:
-          SOURCE_SHA: ${{ needs.source.outputs.sha }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_EC2_METADATA_DISABLED: "true"
-        run: |
-          endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
-          destination="$RUNNER_TEMP/website.json"
-          error="$RUNNER_TEMP/website.err"
-          s3=(aws --endpoint-url "$endpoint" --region auto s3api get-object --bucket hotdori-assets)
-          for server in jp intl; do
-            "${s3[@]}" --key "servers/$server/current.json" "$RUNNER_TEMP/$server.json" > /dev/null
-            release="$(jq -er '.releaseId | select(test("^r-[a-f0-9]{20}$"))' "$RUNNER_TEMP/$server.json")"
-            printf '%s=%s\n' "$server" "$release" >> "$GITHUB_OUTPUT"
-            printf '**%s release** `%s`\n\n' "$server" "$release" >> "$GITHUB_STEP_SUMMARY"
-            if [[ "$server" == jp ]]; then jp="$release"; else intl="$release"; fi
-          done
+  story_offline_jp:
+    name: Publish complete story offline manifests
+    needs: [source, jp]
+    if: ${{ !cancelled() && needs.jp.outputs.release_promoted == 'true' }}
+    uses: ./.github/workflows/story-offline.yml
+    with:
+      server: jp
+      source_ref: ${{ needs.source.outputs.sha }}
+    secrets: inherit
 
-          if "${s3[@]}" --key private/haneoka-emergency/v1/website.json "$destination" > /dev/null 2>"$error"; then
-            changed="$(jq -r --arg src "$SOURCE_SHA" --arg jp "$jp" --arg intl "$intl" \
-              '(.sourceSha != $src) or (.jpRelease != $jp) or (.intlRelease != $intl)' "$destination")"
-          elif grep -Eq 'NoSuchKey|\(404\)' "$error"; then
-            changed=true
-          else
-            cat "$error" >&2
-            exit 1
-          fi
-          printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
-
-  website:
-    needs: [source, website_inputs]
-    if: >-
-      ${{ !cancelled() && needs.website_inputs.result == 'success' &&
-          (inputs.operation == 'deploy' || inputs.operation == 'dry-run' ||
-           needs.website_inputs.outputs.changed == 'true') }}
-    uses: ./.github/workflows/static-frontend.yml
+  catalog_pages_jp:
+    name: Publish complete core page snapshots
+    needs: [source, jp]
+    if: ${{ !cancelled() && needs.jp.outputs.release_promoted == 'true' }}
+    uses: ./.github/workflows/catalog-pages.yml
     with:
       source_ref: ${{ needs.source.outputs.sha }}
-      jp_release: ${{ needs.website_inputs.outputs.jp }}
-      intl_release: ${{ needs.website_inputs.outputs.intl }}
-      production_publish: true
-      publication_dry_run: ${{ inputs.operation == 'dry-run' }}
+      github_environment: resource-jp
+    secrets:
+      SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+      cloudflare_account_id: ${{ secrets.cloudflare_account_id }}
+      r2_access_key_id: ${{ secrets.r2_access_key_id }}
+      r2_secret_access_key: ${{ secrets.r2_secret_access_key }}
+
+  story_offline_intl:
+    name: Publish complete story offline manifests
+    needs: [source, intl, stamps]
+    if: ${{ !cancelled() && (needs.intl.outputs.release_promoted == 'true' || needs.stamps.outputs.promoted == 'true') }}
+    uses: ./.github/workflows/story-offline.yml
+    with:
+      server: intl
+      source_ref: ${{ needs.source.outputs.sha }}
+    secrets: inherit
+
+  catalog_pages_intl:
+    name: Publish complete core page snapshots
+    needs: [source, intl, stamps]
+    if: ${{ !cancelled() && (needs.intl.outputs.release_promoted == 'true' || needs.stamps.outputs.promoted == 'true') }}
+    uses: ./.github/workflows/catalog-pages.yml
+    with:
+      source_ref: ${{ needs.source.outputs.sha }}
+      github_environment: resource-intl
+    secrets:
+      SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
+      cloudflare_account_id: ${{ secrets.cloudflare_account_id }}
+      r2_access_key_id: ${{ secrets.r2_access_key_id }}
+      r2_secret_access_key: ${{ secrets.r2_secret_access_key }}
+
+  gbp:
+    needs: [source, intl]
+    if: ${{ !cancelled() && needs.intl.outputs.release_promoted == 'true' }}
+    uses: ./.github/workflows/stamp-maker.yml
+    with:
+      source_ref: ${{ needs.source.outputs.sha }}
+    secrets: inherit
+
+  stamps:
+    needs: [source, intl]
+    if: ${{ !cancelled() && needs.source.result == 'success' && needs.intl.result != 'skipped' }}
+    uses: ./.github/workflows/stamp-maker.yml
+    with:
+      source_ref: ${{ needs.source.outputs.sha }}
+      pending_only: true
+    secrets: inherit
+
+  website:
+    needs: [source, jp, intl, stamps]
+    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    uses: ./.github/workflows/publish-site.yml
+    with:
+      operation: ${{ inputs.operation || 'pipeline' }}
     secrets: inherit

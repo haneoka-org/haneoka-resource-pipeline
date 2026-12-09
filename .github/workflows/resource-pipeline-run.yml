@@ -1024,6 +1024,11 @@ jobs:
             fi
           fi
           python scripts/pipeline.py --server "$RESOURCE_SERVER" merge-unity --source "$SOURCE_ID" --build "$BUILD_ID" --shard-count "$SHARDS" "${extra[@]}"
+      - name: Overlap immutable Unity transfers with runtime processing
+        run: |
+          python scripts/pipeline.py --server "$RESOURCE_SERVER" preupload-unity \
+            --source "${{ needs.prepare.outputs.source_id }}" --build "${{ needs.prepare.outputs.build_id }}" \
+            --receipt "$RUNNER_TEMP/unity-transfer.json" >"$RUNNER_TEMP/unity-transfer.log" 2>&1 &
       - name: Fetch original Home Spot bundles
         if: needs.prepare.outputs.delta != 'true'
         run: >-
@@ -1137,14 +1142,10 @@ jobs:
                 --seed-provenance "$RUNNER_TEMP/stamp-reviewed/provenance.json"
                 --repair-cache-manifest "$RUNNER_TEMP/stamp-reviewed/repair/manifest.json")
             fi
-            python scripts/pipeline.py --server "$RESOURCE_SERVER" build-textless-stamps \
+            python scripts/pipeline.py --server "$RESOURCE_SERVER" build-textless-stamps --defer-generation \
               --source "$SOURCE_ID" --build "$BUILD_ID" --reuse-current "${extra[@]}" "${stamp_extra[@]}"
           fi
           python scripts/pipeline.py --server "$RESOURCE_SERVER" build-release --source "$SOURCE_ID" --build "$BUILD_ID" "${extra[@]}" > "$RUNNER_TEMP/release.json"
-      - name: Refresh GBP filename catalogue and publish images
-        if: inputs.server == 'intl' && inputs.audience == 'production'
-        continue-on-error: true
-        run: python scripts/publish/gbp_stamps.py --output "$RUNNER_TEMP/gbp-stamps"
       - name: Cache verified card video derivations
         if: steps.card-video-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -1156,7 +1157,7 @@ jobs:
         run: |
           RELEASE_ID="$(jq -r .releaseId "$RUNNER_TEMP/release.json")"
           python scripts/pipeline.py --server "$RESOURCE_SERVER" publish-release \
-            --release "$RELEASE_ID" --concurrency 64 > "$RUNNER_TEMP/publication.json"
+            --release "$RELEASE_ID" --concurrency 64 --preupload-receipt "$RUNNER_TEMP/unity-transfer.json" > "$RUNNER_TEMP/publication.json"
           promoted="$(jq -er '.releasePromoted | if type == "boolean" then tostring else error("Invalid publication result") end' "$RUNNER_TEMP/publication.json")"
           echo "release_promoted=$promoted" >> "$GITHUB_OUTPUT"
       - name: Verify promoted release pointer
@@ -1185,29 +1186,17 @@ jobs:
           if-no-files-found: ignore
 
 
-  story_offline:
-    name: Publish complete story offline manifests
-    needs: [release]
-    if: needs.release.outputs.release_promoted == 'true' && (inputs.server == 'jp' || inputs.server == 'intl')
-    uses: ./.github/workflows/story-offline.yml
-    with:
-      server: ${{ inputs.server }}
-      source_ref: ${{ inputs.source_ref }}
-    secrets: inherit
-
-  catalog_pages:
-    name: Publish complete core page snapshots
-    needs: [release]
-    if: needs.release.outputs.release_promoted == 'true' && (inputs.server == 'jp' || inputs.server == 'intl')
-    uses: ./.github/workflows/catalog-pages.yml
-    with:
-      source_ref: ${{ inputs.source_ref }}
-      github_environment: ${{ inputs.github_environment }}
-    secrets:
-      SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
-      cloudflare_account_id: ${{ secrets.cloudflare_account_id }}
-      r2_access_key_id: ${{ secrets.r2_access_key_id }}
-      r2_secret_access_key: ${{ secrets.r2_secret_access_key }}
+  refresh_site:
+    needs: release
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.release_promoted == 'true' && inputs.audience == 'production' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Start website reconciliation without waiting for the other region
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish-site.yml --ref main --repo "$GITHUB_REPOSITORY"
 
   announcements:
     name: Refresh operational announcements

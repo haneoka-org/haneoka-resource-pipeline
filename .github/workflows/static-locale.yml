@@ -3,6 +3,10 @@ name: Render and index complete locale
 on:
   workflow_call:
     secrets:
+      R2_ACCESS_KEY_ID:
+        required: false
+      R2_SECRET_ACCESS_KEY:
+        required: false
       SOURCE_READ_TOKEN:
         required: true
       CONTENT_BUILD_TOKEN:
@@ -149,6 +153,16 @@ jobs:
         run: |
           node scripts/build/static-build-inputs.mjs restore --manifest .output/static-frozen-inputs/manifest.json --root "$PWD" --source-root "$PWD"
           pnpm dependencies:verify
+      - uses: ./.github/actions/static-transform-cache
+        if: inputs.preupload && steps.checkpoint.outputs.complete == '' && steps.checkpoint.outputs.render == ''
+        continue-on-error: true
+        with:
+          operation: restore
+          partition: ${{ inputs.locale }}-${{ matrix.partition }}
+          revision: ${{ inputs.source_ref }}
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - name: Render and verify the assigned complete pages
         if: steps.checkpoint.outputs.complete == '' && steps.checkpoint.outputs.render == ''
         run: |
@@ -166,6 +180,16 @@ jobs:
           retention-days: 7
           overwrite: false
           if-no-files-found: error
+      - uses: ./.github/actions/static-transform-cache
+        if: inputs.preupload && steps.checkpoint.outputs.complete == '' && steps.checkpoint.outputs.render == ''
+        continue-on-error: true
+        with:
+          operation: save
+          partition: ${{ inputs.locale }}-${{ matrix.partition }}
+          revision: ${{ inputs.source_ref }}
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - name: Check for an immediate finalizer handoff
         id: handoff
         if: steps.checkpoint.outputs.complete == ''
@@ -187,6 +211,9 @@ jobs:
           inputs_artifact: ${{ inputs.inputs_artifact }}
           inputs_sha: ${{ inputs.inputs_sha }}
           node_version: ${{ inputs.node_version }}
+          transform_revision: ${{ inputs.source_ref }}
+          transform_access: ${{ inputs.preupload && secrets.R2_ACCESS_KEY_ID || '' }}
+          transform_secret: ${{ inputs.preupload && secrets.R2_SECRET_ACCESS_KEY || '' }}
           preupload: ${{ inputs.preupload }}
           verify_uploads: ${{ inputs.verify_uploads }}
           github_token: ${{ github.token }}
@@ -268,6 +295,9 @@ jobs:
           inputs_artifact: ${{ inputs.inputs_artifact }}
           inputs_sha: ${{ inputs.inputs_sha }}
           node_version: ${{ inputs.node_version }}
+          transform_revision: ${{ inputs.source_ref }}
+          transform_access: ${{ inputs.preupload && secrets.R2_ACCESS_KEY_ID || '' }}
+          transform_secret: ${{ inputs.preupload && secrets.R2_SECRET_ACCESS_KEY || '' }}
           preupload: ${{ inputs.preupload }}
           verify_uploads: ${{ inputs.verify_uploads }}
           github_token: ${{ github.token }}

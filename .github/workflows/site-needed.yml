@@ -1,0 +1,58 @@
+name: Check whether the pinned website is still needed
+on:
+  workflow_call:
+    inputs:
+      reconcile:
+        type: boolean
+        required: true
+      source_ref:
+        type: string
+        required: true
+      jp_release:
+        type: string
+        required: true
+      intl_release:
+        type: string
+        required: true
+    outputs:
+      build:
+        value: ${{ jobs.select.outputs.build }}
+permissions:
+  contents: read
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.select.outputs.build }}
+    steps:
+      - name: Recheck the last successful receipt inside the release pair lock
+        id: select
+        env:
+          RECONCILE: ${{ inputs.reconcile }}
+          SOURCE_SHA: ${{ inputs.source_ref }}
+          JP_RELEASE: ${{ inputs.jp_release }}
+          INTL_RELEASE: ${{ inputs.intl_release }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          if [[ "$RECONCILE" != true ]]; then echo build=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
+          get=(aws --endpoint-url "$endpoint" --region auto s3api get-object --bucket hotdori-assets)
+          build=true
+          if "${get[@]}" --key private/haneoka-emergency/v1/website.json receipt.json >/dev/null 2>error; then
+            build="$(jq -r --arg src "$SOURCE_SHA" --arg jp "$JP_RELEASE" --arg intl "$INTL_RELEASE" \
+              '(.sourceSha != $src) or (.jpRelease != $jp) or (.intlRelease != $intl)' receipt.json)"
+          elif ! grep -Eq 'NoSuchKey|\(404\)' error; then
+            cat error >&2
+            exit 1
+          fi
+          for server in jp intl; do
+            expected="$JP_RELEASE"
+            if [[ "$server" == intl ]]; then expected="$INTL_RELEASE"; fi
+            "${get[@]}" --key "servers/$server/current.json" "$server.json" >/dev/null
+            if [[ "$(jq -er .releaseId "$server.json")" != "$expected" ]]; then build=false; fi
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Build website for the selected source and releases · $build" >> "$GITHUB_STEP_SUMMARY"

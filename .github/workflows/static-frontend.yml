@@ -1,7 +1,8 @@
 # Based on haneoka-gakuen/haneoka@a9b4c2c5fc139772f80b78b05eba5dc56160cd67.
 name: Build complete static frontend
 concurrency:
-  group: static-frontend-${{ github.run_id }}
+  group: ${{ inputs.reconcile && format('site-{0}-{1}-{2}', inputs.source_ref, inputs.jp_release, inputs.intl_release) || format('static-frontend-{0}', github.run_id) }}
+  queue: max
   cancel-in-progress: false
 on:
   workflow_call:
@@ -25,6 +26,9 @@ on:
       R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
+      reconcile:
+        type: boolean
+        default: false
       source_ref:
         type: string
         required: true
@@ -68,7 +72,18 @@ env:
   STATIC_PUBLIC_MEDIA: "1"
   STATIC_PUBLIC_MEDIA_MAX_BYTES: "536870912"
 jobs:
+  select:
+    uses: ./.github/workflows/site-needed.yml
+    with:
+      reconcile: ${{ inputs.reconcile }}
+      source_ref: ${{ inputs.source_ref }}
+      jp_release: ${{ inputs.jp_release }}
+      intl_release: ${{ inputs.intl_release }}
+    secrets: inherit
+
   prepare:
+    needs: select
+    if: needs.select.outputs.build == 'true'
     name: Freeze shared static inputs
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -126,9 +141,29 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_EC2_METADATA_DISABLED: "true"
-      - name: Resolve current catalog cache identities
+      - name: Capture immutable release identities from the selected pair
         id: catalog-identity
-        run: echo "key=$(node scripts/build/static-build-inputs.mjs catalog-cache-key)" >> "$GITHUB_OUTPUT"
+        env:
+          JP_RELEASE: ${{ inputs.jp_release }}
+          INTL_RELEASE: ${{ inputs.intl_release }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          export STATIC_RELEASE_IDENTITIES="$RUNNER_TEMP/selected-releases"
+          mkdir -p "$STATIC_RELEASE_IDENTITIES"
+          for server in jp intl; do
+            release="$JP_RELEASE"
+            if [[ "$server" == intl ]]; then release="$INTL_RELEASE"; fi
+            [[ "$release" =~ ^r-[a-f0-9]{20}$ ]]
+            file="$STATIC_RELEASE_IDENTITIES/$server.json"
+            aws --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --region auto s3api get-object \
+              --bucket hotdori-assets --key "servers/$server/releases/$release/release-identity.json" "$file" >/dev/null
+            jq -e --arg id "$release" '.releaseId == $id' "$file" >/dev/null
+          done
+          key="$(node scripts/build/static-build-inputs.mjs catalog-cache-key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: catalog-cache
         with:
@@ -438,9 +473,20 @@ jobs:
             data/provider-static/entities/payloads
             data/provider-static/entities/receipts
           key: ${{ steps.provider-snapshot-cache.outputs.cache-primary-key }}
+  before_render:
+    needs: prepare
+    uses: ./.github/workflows/site-needed.yml
+    with:
+      reconcile: ${{ inputs.reconcile }}
+      source_ref: ${{ inputs.source_ref }}
+      jp_release: ${{ inputs.jp_release }}
+      intl_release: ${{ inputs.intl_release }}
+    secrets: inherit
+
   locale:
     name: Complete ${{ matrix.locale }} frontend
-    needs: prepare
+    needs: [prepare, before_render]
+    if: needs.before_render.outputs.build == 'true'
     permissions:
       contents: read
       actions: read
@@ -455,6 +501,8 @@ jobs:
           - zh-TW
     uses: ./.github/workflows/static-locale.yml
     secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       SOURCE_READ_TOKEN: ${{ secrets.SOURCE_READ_TOKEN }}
       CONTENT_BUILD_TOKEN: ${{ secrets.CONTENT_BUILD_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -470,15 +518,28 @@ jobs:
       resource_servers: ${{ inputs.resource_servers }}
       preupload: ${{ inputs.production_publish && !inputs.publication_dry_run }}
 
+  before_merge:
+    needs: locale
+    uses: ./.github/workflows/site-needed.yml
+    with:
+      reconcile: ${{ inputs.reconcile }}
+      source_ref: ${{ inputs.source_ref }}
+      jp_release: ${{ inputs.jp_release }}
+      intl_release: ${{ inputs.intl_release }}
+    secrets: inherit
+
   merge:
     name: Verify and merge complete frontend
+    if: needs.before_merge.outputs.build == 'true'
     needs:
+      - before_merge
       - prepare
       - locale
     runs-on: ubuntu-latest
     timeout-minutes: 150
     concurrency:
       group: ${{ inputs.production_publish && 'cloudflare-production-publish' || format('static-frontend-merge-{0}', github.run_id) }}
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: read
@@ -567,6 +628,16 @@ jobs:
         run: python3 -m unittest discover -s scripts/garupa_master/tests -t .
       - name: Check Worker types
         run: pnpm typecheck:worker
+      - uses: ./.github/actions/static-transform-cache
+        if: inputs.production_publish
+        continue-on-error: true
+        with:
+          operation: restore
+          partition: sealed-assets
+          revision: ${{ inputs.source_ref }}
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - name: Prepare verified Worker publication
         if: ${{ !inputs.verification_only }}
         run: node scripts/deploy/worker-publication.mjs prepare
@@ -584,9 +655,45 @@ jobs:
             sleep 1
           done
           if [[ -f .output/pack-preupload.log ]]; then cat .output/pack-preupload.log; fi
+      - name: Recheck the release pair and source under the deployment lock
+        id: fence
+        if: inputs.production_publish && !inputs.publication_dry_run
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          JP_RELEASE: ${{ inputs.jp_release }}
+          INTL_RELEASE: ${{ inputs.intl_release }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: |
+          endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
+          for server in jp intl; do
+            expected="$JP_RELEASE"
+            if [[ "$server" == intl ]]; then expected="$INTL_RELEASE"; fi
+            aws --endpoint-url "$endpoint" --region auto s3api get-object --bucket hotdori-assets \
+              --key "servers/$server/current.json" "$RUNNER_TEMP/$server-current.json" >/dev/null
+            actual="$(jq -er .releaseId "$RUNNER_TEMP/$server-current.json")"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::notice::$server advanced during rendering. Leave the deployment receipt unchanged for reconciliation."
+              exit 0
+            fi
+          done
+          if aws --endpoint-url "$endpoint" --region auto s3api get-object --bucket hotdori-assets \
+              --key private/haneoka-emergency/v1/website.json "$RUNNER_TEMP/live-site.json" >/dev/null 2>"$RUNNER_TEMP/site-error"; then
+            prior="$(jq -er .sourceSha "$RUNNER_TEMP/live-site.json")"
+            [[ "$prior" =~ ^[0-9a-f]{40}$ ]]
+            if ! git merge-base --is-ancestor "$prior" HEAD; then
+              echo "::notice::A newer or divergent website source is already deployed."
+              exit 0
+            fi
+          elif ! grep -Eq 'NoSuchKey|\(404\)' "$RUNNER_TEMP/site-error"; then
+            cat "$RUNNER_TEMP/site-error" >&2
+            exit 1
+          fi
+          echo current=true >> "$GITHUB_OUTPUT"
       - name: Validate and publish the verified Worker
         id: publish
-        if: inputs.production_publish
+        if: inputs.production_publish && (inputs.publication_dry_run || steps.fence.outputs.current == 'true')
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -646,6 +753,16 @@ jobs:
           aws --endpoint-url "https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" --region auto s3api put-object \
             --bucket hotdori-assets --key private/haneoka-emergency/v1/website.json --body "$pointer" \
             --content-type application/json --cache-control no-store > /dev/null
+      - uses: ./.github/actions/static-transform-cache
+        if: steps.publish.outputs.published == 'true'
+        continue-on-error: true
+        with:
+          operation: save
+          partition: sealed-assets
+          revision: ${{ inputs.source_ref }}
+          account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - name: Save successful static deployment receipt
         if: always() && inputs.production_publish
         uses: actions/upload-artifact@v7
