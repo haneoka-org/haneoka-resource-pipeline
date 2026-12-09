@@ -10,6 +10,11 @@ on:
         type: choice
         options: [pipeline, deploy, dry-run]
         default: pipeline
+      server:
+        description: Game server for a pipeline run
+        type: choice
+        options: [both, jp, intl]
+        default: both
 
 permissions:
   contents: read
@@ -55,7 +60,7 @@ jobs:
 
   jp:
     needs: source
-    if: github.event_name == 'schedule' || inputs.operation == 'pipeline'
+    if: github.event_name == 'schedule' || (inputs.operation == 'pipeline' && inputs.server != 'intl')
     permissions:
       contents: read
       actions: write
@@ -69,7 +74,7 @@ jobs:
 
   intl:
     needs: source
-    if: github.event_name == 'schedule' || inputs.operation == 'pipeline'
+    if: github.event_name == 'schedule' || (inputs.operation == 'pipeline' && inputs.server != 'jp')
     permissions:
       contents: read
       actions: write
@@ -146,10 +151,22 @@ jobs:
       pending_only: true
     secrets: inherit
 
-  website:
+  reconcile_website:
+    name: Queue website reconciliation
     needs: [source, jp, intl, stamps]
-    if: ${{ !cancelled() && needs.source.result == 'success' }}
+    if: ${{ !cancelled() && needs.source.result == 'success' && (github.event_name == 'schedule' || inputs.operation == 'pipeline') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish-site.yml --ref main --repo "$GITHUB_REPOSITORY"
+
+  website:
+    needs: source
+    if: ${{ needs.source.result == 'success' && (inputs.operation == 'deploy' || inputs.operation == 'dry-run') }}
     uses: ./.github/workflows/publish-site.yml
     with:
-      operation: ${{ inputs.operation || 'pipeline' }}
+      operation: ${{ inputs.operation }}
     secrets: inherit

@@ -338,9 +338,11 @@ jobs:
                   --metadata "sha256=$package_sha" \
                   --content-type application/octet-stream
               fi
+              mv "$RUNNER_TEMP/discovered-package" "$RUNNER_TEMP/package-input"
+            else
+              python scripts/pipeline.py --server "$RESOURCE_SERVER" fetch-package \
+                --key "$PACKAGE_R2_KEY" --output "$RUNNER_TEMP/package-input"
             fi
-            python scripts/pipeline.py --server "$RESOURCE_SERVER" fetch-package \
-              --key "$PACKAGE_R2_KEY" --output "$RUNNER_TEMP/package-input"
             run_live "$RUNNER_TEMP/source-probe.json" \
               timeout --kill-after=10s 10m python scripts/pipeline.py --server "$RESOURCE_SERVER" \
               --defer-unavailable probe-source --input "$RUNNER_TEMP/package-input"
