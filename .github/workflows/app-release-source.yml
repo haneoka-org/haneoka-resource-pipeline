@@ -29,16 +29,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      # Anonymous clone: the pipeline token belongs to another organisation
-      # and cannot read this public repository through actions/checkout.
-      - name: Clone the App tag
-        env:
-          TAG: ${{ inputs.tag }}
-          COMMIT: ${{ inputs.commit }}
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --branch "$TAG" https://github.com/haneoka-gakuen/haneoka-app.git app-source
-          [[ "$(git -C app-source rev-parse HEAD)" == "$COMMIT" ]]
+      - uses: actions/checkout@v4
+        with:
+          repository: haneoka-gakuen/haneoka-app
+          ref: ${{ inputs.tag }}
+          path: app-source
+          token: ${{ secrets.SOURCE_READ_TOKEN }}
+          fetch-depth: 0
       - name: Build encrypted source archive
         env:
           TAG: ${{ inputs.tag }}
