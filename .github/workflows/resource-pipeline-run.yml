@@ -1344,18 +1344,6 @@ jobs:
           if-no-files-found: ignore
 
 
-  refresh_site:
-    needs: release
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.release_promoted == 'true' && inputs.audience == 'production' }}
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-    steps:
-      - name: Start website reconciliation without waiting for the other region
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run publish-site.yml --ref main --repo "$GITHUB_REPOSITORY"
-
   announcements:
     name: Refresh operational announcements
     needs: [prepare]

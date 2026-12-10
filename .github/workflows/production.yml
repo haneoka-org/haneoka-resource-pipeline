@@ -61,9 +61,6 @@ jobs:
   jp:
     needs: source
     if: github.event_name == 'schedule' || (inputs.operation == 'pipeline' && inputs.server != 'intl')
-    permissions:
-      contents: read
-      actions: write
     uses: ./.github/workflows/resource-pipeline-run.yml
     with:
       github_environment: resource-jp
@@ -75,9 +72,6 @@ jobs:
   intl:
     needs: source
     if: github.event_name == 'schedule' || (inputs.operation == 'pipeline' && inputs.server != 'jp')
-    permissions:
-      contents: read
-      actions: write
     uses: ./.github/workflows/resource-pipeline-run.yml
     with:
       github_environment: resource-intl
@@ -153,6 +147,7 @@ jobs:
 
   reconcile_website:
     name: Queue website reconciliation
+    # Intl stamp completion can advance its release pointer after the regional publish.
     needs: [source, jp, intl, stamps]
     if: ${{ !cancelled() && needs.source.result == 'success' && (github.event_name == 'schedule' || inputs.operation == 'pipeline') }}
     runs-on: ubuntu-24.04
